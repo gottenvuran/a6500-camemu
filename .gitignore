@@ -1,0 +1,8 @@
+/tools/android-sdk
+/tools/jdk
+/third_party/
+build/
+*.apk
+*.idsig
+*.keystore
+/.superpowers/
