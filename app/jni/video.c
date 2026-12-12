@@ -26,8 +26,32 @@ static ANativeWindow *win;
 static int flip;
 static int game_visible;
 static int full_left;           // posts that must still copy the whole screen (each window buffer once)
-static int new_frame;
+static int regame;              // compose the shown picture again (the UI changed or the screen flipped)
+static uint16_t shown[EMU_W * EMU_H];   // the picture composed last (drawing thread only, or under m)
+
+// The emulator hands pictures over here without ever waiting for m, which the drawing thread holds while it
+// copies whole screens: waiting there would starve the sound.
+static pthread_mutex_t fm = PTHREAD_MUTEX_INITIALIZER;
 static uint16_t pending[EMU_W * EMU_H];
+static volatile int frame_ready;
+
+// Takes the newest picture into shown. Returns 1 if there was one.
+static int take_frame(void) {
+    pthread_mutex_lock(&fm);
+    int got = frame_ready;
+    if (got) {
+        memcpy(shown, pending, sizeof shown);
+        frame_ready = 0;
+    }
+    pthread_mutex_unlock(&fm);
+    return got;
+}
+
+static void deadline_in(struct timespec *ts, long ns) {
+    clock_gettime(CLOCK_REALTIME, ts);
+    ts->tv_nsec += ns;
+    if (ts->tv_nsec >= 1000000000L) { ts->tv_sec++; ts->tv_nsec -= 1000000000L; }
+}
 static uint16_t scr[SCR_W * SCR_H] __attribute__((aligned(8)));
 
 static double now_s(void) {
@@ -65,7 +89,12 @@ static void *video_main(void *arg) {
     double t_log = now_s();
     for (;;) {
         pthread_mutex_lock(&m);
-        while (!win || !(new_frame || full_left > 0)) pthread_cond_wait(&cv, &m);
+        // timed: a picture handed over while we were busy may have missed its wake-up
+        while (!win || !(frame_ready || regame || full_left > 0)) {
+            struct timespec ts;
+            deadline_in(&ts, 20000000L);
+            pthread_cond_timedwait(&cv, &m, &ts);
+        }
         ANativeWindow *w = win;
         ANativeWindow_acquire(w);
         pthread_mutex_unlock(&m);
@@ -74,8 +103,9 @@ static void *video_main(void *arg) {
         if (ANativeWindow_lock(w, &b, NULL) == 0) {
             pthread_mutex_lock(&m);
             if (w == win && b.format == WINDOW_FORMAT_RGB_565 && b.width == SCR_W && b.height == SCR_H) {
-                if (new_frame && game_visible) compose_game(pending);
-                new_frame = 0;
+                int got = take_frame();
+                if ((got || regame) && game_visible) compose_game(shown);
+                regame = 0;
                 uint16_t *dst = b.bits;
                 if (full_left > 0) {
                     for (int y = 0; y < SCR_H; y++) memcpy(dst + y * b.stride, scr + y * SCR_W, SCR_W * 2);
@@ -86,7 +116,8 @@ static void *video_main(void *arg) {
                         memcpy(dst + y * b.stride + x0, scr + y * SCR_W + x0, GAME_LW * 2);
                 }
             } else {
-                new_frame = 0;
+                take_frame();
+                regame = 0;
                 if (full_left > 0) full_left--;
             }
             pthread_mutex_unlock(&m);
@@ -94,7 +125,8 @@ static void *video_main(void *arg) {
             posts++;
         } else {
             pthread_mutex_lock(&m);  // window gone: drop the work instead of spinning
-            new_frame = 0;
+            take_frame();
+            regame = 0;
             full_left = 0;
             pthread_mutex_unlock(&m);
         }
@@ -148,23 +180,27 @@ void video_set_ui(const uint16_t *page, int stride, int full) {
         }
     }
     game_visible = !full;
-    if (game_visible) new_frame = 1;  // redraw the game region too: a flip moves it
+    if (game_visible) regame = 1;  // redraw the game region too: a flip moves it
     full_left = 4;
     pthread_cond_signal(&cv);
     pthread_mutex_unlock(&m);
 }
 
 void video_post_frame(const uint16_t *fb) {
-    pthread_mutex_lock(&m);
+    pthread_mutex_lock(&fm);
     memcpy(pending, fb, sizeof pending);
-    new_frame = 1;
-    pthread_cond_signal(&cv);
-    pthread_mutex_unlock(&m);
+    frame_ready = 1;
+    pthread_mutex_unlock(&fm);
+    if (pthread_mutex_trylock(&m) == 0) {   // busy drawing: it looks again within 20 ms
+        pthread_cond_signal(&cv);
+        pthread_mutex_unlock(&m);
+    }
 }
 
 int video_shot(const char *path) {
     pthread_mutex_lock(&m);
-    if (game_visible) compose_game(pending);
+    take_frame();
+    if (game_visible) compose_game(shown);
     unlink(path);  // an old file may belong to another writer and refuse overwriting
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     int ok = 0;

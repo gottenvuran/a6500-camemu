@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.Log;
@@ -43,6 +44,17 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
 
     private int keyBits, touchBits;
 
+    private SharedPreferences prefs;
+    private SonyAudio audio;          // open only while a game plays
+    private int volume;
+    private String panelNote;         // shown in the panel for a second (sound level)
+    private final Runnable clearNote = new Runnable() {
+        public void run() {
+            panelNote = null;
+            if (mode == Mode.GAME) drawPanel();
+        }
+    };
+
     private final Runnable errorPoll = new Runnable() {
         public void run() {
             if (mode != Mode.GAME) return;
@@ -80,12 +92,19 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
                 h.postDelayed(new Runnable() { public void run() { touch(MotionEvent.ACTION_UP, 0, 0); } }, 150);
             }
             if (i.getBooleanExtra("shot", false)) Native.nativeShot(SHOT);
+            if (i.hasExtra("lag")) {
+                SonyAudio.TARGET_LAG = i.getIntExtra("lag", 5);
+                Log.i(TAG, "sound lag target " + SonyAudio.TARGET_LAG + " units");
+            }
         }
     };
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        volume = prefs.getInt("volume", 7);
+        Native.nativeSetVolume(volume);
         SurfaceView sv = new SurfaceView(this);
         sv.getHolder().addCallback(this);
         sv.setOnTouchListener(new View.OnTouchListener() {
@@ -119,8 +138,16 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     protected void onResume() {
         super.onResume();
+        // Same broadcasts as the Doom port and OpenMemories apps: tell the camera which app is in front and keep
+        // it from powering itself off while we run (it only counts its own key presses as activity).
+        Intent i = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
+        i.putExtra("package_name", getComponentName().getPackageName());
+        i.putExtra("class_name", getComponentName().getClassName());
+        sendBroadcast(i);
+        setAutoPowerOff(false);
         if (mode == Mode.GAME) {
             Native.nativeRun(true);
+            startAudio();
             h.post(errorPoll);
         }
     }
@@ -131,15 +158,24 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         touchBits = 0;
         Native.nativeSetButtons(0);
         Native.nativeRun(false);
+        stopAudio();
         h.removeCallbacks(errorPoll);
+        setAutoPowerOff(true);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         Native.nativeRun(false);
+        stopAudio();
         unregisterReceiver(devCmd);
         super.onDestroy();
+    }
+
+    private void setAutoPowerOff(boolean enable) {
+        Intent i = new Intent("com.android.server.DAConnectionManagerService.apo");
+        i.putExtra("apo_info", enable ? "APO/NORMAL" : "APO/NO");
+        sendBroadcast(i);
     }
 
     // ---- surface ----
@@ -216,12 +252,14 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         Native.nativeSetButtons(0);
         drawPanel();
         Native.nativeRun(true);
+        startAudio();
         h.removeCallbacks(errorPoll);
         h.post(errorPoll);
     }
 
     private void leaveGame(String why) {
         Native.nativeRun(false);
+        stopAudio();
         h.removeCallbacks(errorPoll);
         keyBits = 0;
         touchBits = 0;
@@ -231,8 +269,33 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void drawPanel() {
-        ui.panel((touchBits & Native.BTN_SELECT) != 0, (touchBits & Native.BTN_START) != 0, null);
+        ui.panel((touchBits & Native.BTN_SELECT) != 0, (touchBits & Native.BTN_START) != 0, panelNote);
         Native.nativeSetUi(ui.page, false);
+    }
+
+    // ---- sound ----
+    private void startAudio() {
+        if (audio != null) return;
+        audio = new SonyAudio();
+        audio.start();
+    }
+
+    /** Closes the Sony sound session and waits for it: never leave it open when the game stops. */
+    private void stopAudio() {
+        if (audio == null) return;
+        audio.stop();
+        audio = null;
+    }
+
+    private void changeVolume(int d) {
+        volume = Math.max(0, Math.min(10, volume + d));
+        Native.nativeSetVolume(volume);
+        prefs.edit().putInt("volume", volume).apply();
+        Log.i(TAG, "volume " + volume);
+        panelNote = "Ses: " + volume + " / 10";
+        drawPanel();
+        h.removeCallbacks(clearNote);
+        h.postDelayed(clearNote, 1000);
     }
 
     private void setButtons() {
@@ -271,6 +334,10 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         }
         if (sc == SC_MENU) {
             if (down && repeat == 0) leaveGame(null);
+            return true;
+        }
+        if (sc == SC_WHEEL_CW || sc == SC_WHEEL_CCW) {
+            if (down) changeVolume(sc == SC_WHEEL_CW ? 1 : -1);
             return true;
         }
         int bit = dir != 0 ? dir : sc == SC_FN ? Native.BTN_A : sc == SC_AEL ? Native.BTN_B : 0;

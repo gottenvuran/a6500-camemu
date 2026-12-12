@@ -105,4 +105,18 @@ JNIEXPORT jboolean JNICALL Java_dev_camemu_Native_nativeShot(JNIEnv *env, jclass
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+// ---- sound (SonyAudio.java) ----
+JNIEXPORT jint JNICALL Java_dev_camemu_SonyAudio_nativeMix(JNIEnv *env, jclass cls, jbyteArray out, jlong marker) {
+    static int16_t buf[4096 * 2];
+    int frames = (*env)->GetArrayLength(env, out) / 4;
+    if (frames > 4096) frames = 4096;
+    run_mix(buf, frames, marker);
+    (*env)->SetByteArrayRegion(env, out, 0, frames * 4, (const jbyte *)buf);
+    return frames;
+}
+
+JNIEXPORT void JNICALL Java_dev_camemu_SonyAudio_nativeMarker(JNIEnv *env, jclass cls, jlong m) { run_audio_marker(m); }
+JNIEXPORT void JNICALL Java_dev_camemu_SonyAudio_nativeOutput(JNIEnv *env, jclass cls, jboolean on) { run_audio_on(on); }
+JNIEXPORT void JNICALL Java_dev_camemu_Native_nativeSetVolume(JNIEnv *env, jclass cls, jint v) { run_set_volume(v); }
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) { return JNI_VERSION_1_6; }

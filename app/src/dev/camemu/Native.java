@@ -25,6 +25,8 @@ final class Native {
     static native int nativeButtons();
     /** The core's message once the game stopped on an error, else null. */
     static native String nativeError();
+    /** Sound level 0..10. */
+    static native void nativeSetVolume(int v);
     /** The screen now, raw RGB565 landscape 640x480 (scripts/shot.py turns it upright). */
     static native boolean nativeShot(String path);
 }
