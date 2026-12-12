@@ -1,44 +1,314 @@
 package dev.camemu;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.Bundle;
+import android.os.Handler;
 import android.util.Log;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
 
-import java.io.ByteArrayOutputStream;
-import java.io.FileInputStream;
-import java.io.InputStream;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 
-/** Main screen. Task 3: only the speed test (am start ... --es bench /data/local/tmp/x.gb). */
-public class EmuActivity extends Activity {
+/**
+ * The one screen: game list or game. The window is landscape 640x480; everything is drawn upright for a
+ * camera held grip down (see video.h), so keys and touches are turned here too.
+ */
+public class EmuActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "CamEmu";
+    static final String SHOT = "/data/local/tmp/CESHOT.RAW";
+
+    // camera scan codes (KeyEvent.getScanCode; the key codes are 0 for most of them)
+    static final int SC_UP = 103, SC_DOWN = 108, SC_LEFT = 105, SC_RIGHT = 106, SC_CENTER = 232,
+            SC_MENU = 514, SC_FN = 520, SC_AEL = 638, SC_WHEEL_CW = 528, SC_WHEEL_CCW = 529;
+
+    enum Mode { LIST, GAME }
+
+    private final Handler h = new Handler();
+    private final Ui ui = new Ui();
+    private Mode mode = Mode.LIST;
+    private boolean flip;
+
+    private List<File> games = new ArrayList<File>();
+    private int sel, top;
+    private String message;
+
+    private int keyBits, touchBits;
+
+    private final Runnable errorPoll = new Runnable() {
+        public void run() {
+            if (mode != Mode.GAME) return;
+            String err = Native.nativeError();
+            if (err != null) {
+                Log.w(TAG, "game stopped: " + err);
+                leaveGame(err);
+                return;
+            }
+            h.postDelayed(this, 500);
+        }
+    };
+
+    // Test hooks: adb shell am broadcast -a dev.camemu.CMD --es key fn | --es hold fn,right |
+    //   --es tap 120,530 | --es rom /data/local/tmp/x.gb | --ez shot true
+    private final BroadcastReceiver devCmd = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context ctx, Intent i) {
+            if (i.hasExtra("rom")) startGame(new File(i.getStringExtra("rom")));
+            if (i.hasExtra("key")) {
+                final int sc = scanFor(i.getStringExtra("key"));
+                key(sc, true, 0);
+                h.postDelayed(new Runnable() { public void run() { key(sc, false, 0); } }, 100);
+            }
+            if (i.hasExtra("hold")) {
+                final String[] names = i.getStringExtra("hold").split(",");
+                for (String n : names) key(scanFor(n), true, 0);
+                h.postDelayed(new Runnable() {
+                    public void run() { for (String n : names) key(scanFor(n), false, 0); }
+                }, 500);
+            }
+            if (i.hasExtra("tap")) {
+                String[] xy = i.getStringExtra("tap").split(",");
+                touch(MotionEvent.ACTION_DOWN, Integer.parseInt(xy[0].trim()), Integer.parseInt(xy[1].trim()));
+                h.postDelayed(new Runnable() { public void run() { touch(MotionEvent.ACTION_UP, 0, 0); } }, 150);
+            }
+            if (i.getBooleanExtra("shot", false)) Native.nativeShot(SHOT);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        SurfaceView sv = new SurfaceView(this);
+        sv.getHolder().addCallback(this);
+        sv.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                // landscape view -> upright page
+                int px = flip ? (int) e.getY() : 479 - (int) e.getY();
+                int py = flip ? 639 - (int) e.getX() : (int) e.getX();
+                touch(e.getActionMasked(), px, py);
+                return true;
+            }
+        });
+        setContentView(sv);
+        registerReceiver(devCmd, new IntentFilter("dev.camemu.CMD"));
+        Native.nativeSetFlip(flip);
+
         final String benchPath = getIntent().getStringExtra("bench");
         if (benchPath != null) {
             new Thread(new Runnable() {
                 public void run() {
                     try {
-                        byte[] rom = readFile(benchPath);
-                        Log.i(TAG, "bench result: " + Native.nativeBench(rom, 600));
+                        Log.i(TAG, "bench result: " + Native.nativeBench(Store.readAll(new File(benchPath)), 600));
                     } catch (Exception ex) {
                         Log.e(TAG, "bench failed", ex);
                     }
                 }
             }).start();
         }
+        showList();
     }
 
-    private static byte[] readFile(String path) throws Exception {
-        InputStream in = new FileInputStream(path);
-        try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
-            return out.toByteArray();
-        } finally {
-            in.close();
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mode == Mode.GAME) {
+            Native.nativeRun(true);
+            h.post(errorPoll);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        keyBits = 0;
+        touchBits = 0;
+        Native.nativeSetButtons(0);
+        Native.nativeRun(false);
+        h.removeCallbacks(errorPoll);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        Native.nativeRun(false);
+        unregisterReceiver(devCmd);
+        super.onDestroy();
+    }
+
+    // ---- surface ----
+    public void surfaceCreated(SurfaceHolder holder) {}
+
+    public void surfaceChanged(SurfaceHolder holder, int format, int w, int hgt) {
+        Native.nativeSetSurface(holder.getSurface());
+        redraw();
+    }
+
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        Native.nativeSetSurface(null);
+    }
+
+    private void redraw() {
+        if (mode == Mode.LIST) drawList();
+        else drawPanel();
+    }
+
+    // ---- list ----
+    private void showList() {
+        mode = Mode.LIST;
+        games = Store.cardReady() ? Store.listGames() : new ArrayList<File>();
+        if (sel >= games.size()) sel = Math.max(0, games.size() - 1);
+        drawList();
+    }
+
+    private void drawList() {
+        List<String> names = new ArrayList<String>();
+        for (File f : games) names.add(Store.baseName(f));
+        if (sel < top) top = sel;
+        if (sel >= top + Ui.LIST_ROWS) top = sel - Ui.LIST_ROWS + 1;
+        String empty = Store.cardReady() ? "Kartın GBC klasörüne .gb / .gbc dosyası koy" : "Hafıza kartı okunamıyor";
+        ui.list(names, sel, top, empty, message);
+        Native.nativeSetUi(ui.page, true);
+    }
+
+    private void listKey(int dir, int sc) {
+        int n = games.size();
+        if (sc == SC_MENU) { finish(); return; }
+        if (sc == SC_FN || sc == SC_CENTER) {
+            if (n > 0) startGame(games.get(sel));
+            return;
+        }
+        if (n == 0) return;
+        if (dir == Native.BTN_UP) sel = Math.max(0, sel - 1);
+        else if (dir == Native.BTN_DOWN) sel = Math.min(n - 1, sel + 1);
+        else if (dir == Native.BTN_LEFT) sel = Math.max(0, sel - Ui.LIST_ROWS);
+        else if (dir == Native.BTN_RIGHT) sel = Math.min(n - 1, sel + Ui.LIST_ROWS);
+        else return;
+        drawList();
+    }
+
+    // ---- game ----
+    private void startGame(File f) {
+        Native.nativeRun(false);
+        String err;
+        try {
+            err = Native.nativeLoad(Store.readRom(f));
+        } catch (Exception ex) {
+            err = ex.toString();
+        }
+        if (err != null) {
+            Log.w(TAG, "cannot open " + f + ": " + err);
+            message = "Bu dosya açılamadı: " + f.getName();
+            showList();
+            return;
+        }
+        Log.i(TAG, "playing " + f);
+        message = null;
+        mode = Mode.GAME;
+        keyBits = 0;
+        touchBits = 0;
+        Native.nativeSetButtons(0);
+        drawPanel();
+        Native.nativeRun(true);
+        h.removeCallbacks(errorPoll);
+        h.post(errorPoll);
+    }
+
+    private void leaveGame(String why) {
+        Native.nativeRun(false);
+        h.removeCallbacks(errorPoll);
+        keyBits = 0;
+        touchBits = 0;
+        Native.nativeSetButtons(0);
+        message = why;
+        showList();
+    }
+
+    private void drawPanel() {
+        ui.panel((touchBits & Native.BTN_SELECT) != 0, (touchBits & Native.BTN_START) != 0, null);
+        Native.nativeSetUi(ui.page, false);
+    }
+
+    private void setButtons() {
+        Native.nativeSetButtons(keyBits | touchBits);
+    }
+
+    // ---- input ----
+    /** The upright direction (BTN_*) a physical direction key means, or 0. */
+    private int direction(int sc) {
+        switch (sc) {
+            case SC_UP: return flip ? Native.BTN_LEFT : Native.BTN_RIGHT;
+            case SC_RIGHT: return flip ? Native.BTN_UP : Native.BTN_DOWN;
+            case SC_DOWN: return flip ? Native.BTN_RIGHT : Native.BTN_LEFT;
+            case SC_LEFT: return flip ? Native.BTN_DOWN : Native.BTN_UP;
+            default: return 0;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int a = e.getAction();
+        if (a != KeyEvent.ACTION_DOWN && a != KeyEvent.ACTION_UP) return super.dispatchKeyEvent(e);
+        if (key(e.getScanCode(), a == KeyEvent.ACTION_DOWN, e.getRepeatCount())) return true;
+        return super.dispatchKeyEvent(e);
+    }
+
+    /** Returns true when the key is ours. */
+    private boolean key(int sc, boolean down, int repeat) {
+        int dir = direction(sc);
+        boolean ours = dir != 0 || sc == SC_FN || sc == SC_AEL || sc == SC_MENU || sc == SC_CENTER
+                || sc == SC_WHEEL_CW || sc == SC_WHEEL_CCW;
+        if (!ours) return false;
+        if (mode == Mode.LIST) {
+            if (down) listKey(dir, sc);
+            return true;
+        }
+        if (sc == SC_MENU) {
+            if (down && repeat == 0) leaveGame(null);
+            return true;
+        }
+        int bit = dir != 0 ? dir : sc == SC_FN ? Native.BTN_A : sc == SC_AEL ? Native.BTN_B : 0;
+        if (bit != 0) {
+            keyBits = down ? keyBits | bit : keyBits & ~bit;
+            setButtons();
+        }
+        return true;
+    }
+
+    /** px, py: upright page coordinates. */
+    private void touch(int action, int px, int py) {
+        if (mode != Mode.GAME) return;
+        int bits = touchBits;
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+            bits = Ui.SELECT.contains(px, py) ? Native.BTN_SELECT : Ui.START.contains(px, py) ? Native.BTN_START : 0;
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            bits = 0;
+        }
+        if (bits != touchBits) {
+            touchBits = bits;
+            setButtons();
+            drawPanel();
+        }
+    }
+
+    private static int scanFor(String name) {
+        String n = name.trim();
+        if (n.equals("up")) return SC_UP;
+        if (n.equals("down")) return SC_DOWN;
+        if (n.equals("left")) return SC_LEFT;
+        if (n.equals("right")) return SC_RIGHT;
+        if (n.equals("center")) return SC_CENTER;
+        if (n.equals("menu")) return SC_MENU;
+        if (n.equals("fn")) return SC_FN;
+        if (n.equals("ael")) return SC_AEL;
+        if (n.equals("wheelcw")) return SC_WHEEL_CW;
+        if (n.equals("wheelccw")) return SC_WHEEL_CCW;
+        return -1;
     }
 }
