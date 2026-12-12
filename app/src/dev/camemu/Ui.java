@@ -3,6 +3,7 @@ package dev.camemu;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -54,6 +55,39 @@ final class Ui {
         }
         if (message != null) wrap(message, 24, 564, 22, WARN, W - 48);
         text("Fn: başlat    MENU: çık", 24, 624, 20, DIM, false);
+    }
+
+    /** The menu over the dimmed game picture (frame: 160x144 RGB565 values, may be null). */
+    void menu(int[] frame, String[] items, int sel, String title, String message) {
+        c.drawColor(BG);
+        if (frame != null && frame.length == 160 * 144) {
+            int[] argb = new int[frame.length];
+            for (int i = 0; i < frame.length; i++) {
+                int v = frame[i];
+                argb[i] = 0xFF000000 | ((v >> 11 & 31) << 19) | ((v >> 5 & 63) << 10) | ((v & 31) << 3);
+            }
+            Bitmap pic = Bitmap.createBitmap(argb, 160, 144, Bitmap.Config.ARGB_8888);
+            c.drawBitmap(pic, null, new Rect(0, 0, W, GAME_H), null);  // no filter: crisp 3x pixels
+            pic.recycle();
+            c.drawColor(0xB0000000, PorterDuff.Mode.SRC_OVER);
+        }
+        int rowH = 56, boxH = 72 + items.length * rowH + 24, y0 = (H - boxH) / 2 - 20;
+        p.setColor(PANEL);
+        c.drawRoundRect(new RectF(40, y0, W - 40, y0 + boxH), 16, 16, p);
+        text(fit(title, W - 120, 26), 64, y0 + 48, 26, DIM, true);
+        for (int i = 0; i < items.length; i++) {
+            int y = y0 + 72 + i * rowH;
+            if (i == sel) {
+                p.setColor(ACCENT);
+                c.drawRoundRect(new RectF(52, y, W - 52, y + rowH - 8), 10, 10, p);
+            }
+            text(items[i], 72, y + 34, 28, TEXT, i == sel);
+        }
+        if (message != null) {
+            float w = measure(message, 24);
+            text(message, (int) ((W - w) / 2), y0 + boxH + 44, 24, WARN, true);
+        }
+        text("Fn: seç    MENU: devam", 24, 624, 20, DIM, false);
     }
 
     /** The panel under the game. overlay: a short line in the panel (volume), may be null. */

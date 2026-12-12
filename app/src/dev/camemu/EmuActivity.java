@@ -31,7 +31,9 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
     static final int SC_UP = 103, SC_DOWN = 108, SC_LEFT = 105, SC_RIGHT = 106, SC_CENTER = 232,
             SC_MENU = 514, SC_FN = 520, SC_AEL = 638, SC_WHEEL_CW = 528, SC_WHEEL_CCW = 529;
 
-    enum Mode { LIST, GAME }
+    enum Mode { LIST, GAME, MENU }
+
+    static final String[] MENU_ITEMS = { "Devam", "Durumu kaydet", "Durumu yükle", "Ekranı çevir", "Oyun listesi", "Çık" };
 
     private final Handler h = new Handler();
     private final Ui ui = new Ui();
@@ -43,6 +45,12 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
     private String message;
 
     private int keyBits, touchBits;
+
+    private File game;                // the loaded game's file
+    private boolean saveBlocked;      // its .sav exists but could not be read: never overwrite it
+    private int menuSel;
+    private String menuMsg;
+    private int[] menuFrame;          // the game picture behind the menu
 
     private SharedPreferences prefs;
     private SonyAudio audio;          // open only while a game plays
@@ -104,6 +112,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         super.onCreate(b);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         volume = prefs.getInt("volume", 7);
+        flip = prefs.getBoolean("flip", false);
         Native.nativeSetVolume(volume);
         SurfaceView sv = new SurfaceView(this);
         sv.getHolder().addCallback(this);
@@ -145,15 +154,12 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         i.putExtra("class_name", getComponentName().getClassName());
         sendBroadcast(i);
         setAutoPowerOff(false);
-        if (mode == Mode.GAME) {
-            Native.nativeRun(true);
-            startAudio();
-            h.post(errorPoll);
-        }
+        // A game left in the background comes back paused, with the menu open (see onPause).
     }
 
     @Override
     protected void onPause() {
+        if (mode == Mode.GAME) openMenu();   // stops the game and the sound, writes the battery save
         keyBits = 0;
         touchBits = 0;
         Native.nativeSetButtons(0);
@@ -192,6 +198,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
 
     private void redraw() {
         if (mode == Mode.LIST) drawList();
+        else if (mode == Mode.MENU) drawMenu();
         else drawPanel();
     }
 
@@ -199,6 +206,9 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
     private void showList() {
         mode = Mode.LIST;
         games = Store.cardReady() ? Store.listGames() : new ArrayList<File>();
+        String last = prefs.getString("last", null);
+        for (int i = 0; last != null && i < games.size(); i++)
+            if (games.get(i).getPath().equals(last)) sel = i;
         if (sel >= games.size()) sel = Math.max(0, games.size() - 1);
         drawList();
     }
@@ -245,6 +255,9 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
             return;
         }
         Log.i(TAG, "playing " + f);
+        game = f;
+        prefs.edit().putString("last", f.getPath()).apply();
+        readBattery();
         message = null;
         mode = Mode.GAME;
         keyBits = 0;
@@ -261,6 +274,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         Native.nativeRun(false);
         stopAudio();
         h.removeCallbacks(errorPoll);
+        if (mode == Mode.GAME) writeBattery();
         keyBits = 0;
         touchBits = 0;
         Native.nativeSetButtons(0);
@@ -271,6 +285,140 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
     private void drawPanel() {
         ui.panel((touchBits & Native.BTN_SELECT) != 0, (touchBits & Native.BTN_START) != 0, panelNote);
         Native.nativeSetUi(ui.page, false);
+    }
+
+    private void resumeGame() {
+        mode = Mode.GAME;
+        keyBits = 0;
+        touchBits = 0;
+        Native.nativeSetButtons(0);
+        drawPanel();
+        Native.nativeRun(true);
+        startAudio();
+        h.removeCallbacks(errorPoll);
+        h.post(errorPoll);
+    }
+
+    // ---- menu ----
+    /** Pauses the game: emulation and sound stop, the battery save goes to the card, the menu opens. */
+    private void openMenu() {
+        Native.nativeRun(false);
+        stopAudio();
+        h.removeCallbacks(errorPoll);
+        keyBits = 0;
+        touchBits = 0;
+        Native.nativeSetButtons(0);
+        mode = Mode.MENU;
+        menuSel = 0;
+        menuMsg = null;
+        writeBattery();
+        menuFrame = Native.nativeFrame();
+        drawMenu();
+    }
+
+    private void drawMenu() {
+        ui.menu(menuFrame, MENU_ITEMS, menuSel, game != null ? Store.baseName(game) : "", menuMsg);
+        Native.nativeSetUi(ui.page, true);
+    }
+
+    private void menuKey(int dir, int sc) {
+        if (sc == SC_MENU) { resumeGame(); return; }
+        if (dir == Native.BTN_UP) menuSel = (menuSel + MENU_ITEMS.length - 1) % MENU_ITEMS.length;
+        else if (dir == Native.BTN_DOWN) menuSel = (menuSel + 1) % MENU_ITEMS.length;
+        else if (sc == SC_FN || sc == SC_CENTER) { menuPick(); return; }
+        else return;
+        menuMsg = null;
+        drawMenu();
+    }
+
+    private void menuPick() {
+        switch (menuSel) {
+            case 0: resumeGame(); return;
+            case 1: menuMsg = saveState() ? "Kaydedildi" : "Kaydedilemedi"; break;
+            case 2: menuMsg = loadState(); break;
+            case 3:
+                flip = !flip;
+                prefs.edit().putBoolean("flip", flip).apply();
+                Native.nativeSetFlip(flip);
+                Log.i(TAG, "flip " + flip);
+                menuMsg = null;
+                break;
+            case 4: showList(); return;
+            case 5: finish(); return;
+        }
+        drawMenu();
+    }
+
+    // ---- saves (next to the game: GBC/<name>.sav, GBC/<name>.st0) ----
+    private File saveFile(String ext) {
+        return new File(game.getParentFile(), Store.baseName(game) + ext);
+    }
+
+    private void readBattery() {
+        saveBlocked = false;
+        byte[] ram = Native.nativeSaveRam();
+        if (ram == null) return;   // this game keeps nothing
+        File f = saveFile(".sav");
+        try {
+            byte[] b = Store.readSave(f);
+            if (b == null) return;
+            if (Native.nativeLoadSaveRam(b)) Log.i(TAG, "read " + f.getName() + " " + b.length + " bytes");
+            else Log.w(TAG, "ignored " + f.getName() + ": " + b.length + " bytes, the game has " + ram.length);
+        } catch (Exception ex) {
+            Log.e(TAG, "cannot read " + f + ": keeping it, battery saves for this game are off", ex);
+            saveBlocked = true;
+        }
+    }
+
+    private void writeBattery() {
+        if (game == null) return;
+        byte[] ram = Native.nativeSaveRam();
+        if (ram == null) return;
+        File f = saveFile(".sav");
+        if (saveBlocked) {
+            Log.w(TAG, "not writing " + f.getName() + ": the existing one could not be read");
+            menuMsg = "Oyun kaydı okunamadı, üzerine yazılmadı";
+            return;
+        }
+        try {
+            Store.writeAtomic(f, ram);
+            Log.i(TAG, "wrote " + f.getName() + " " + ram.length + " bytes");
+        } catch (Exception ex) {
+            Log.e(TAG, "cannot write " + f, ex);
+            menuMsg = "Oyun kaydı yazılamadı";
+        }
+    }
+
+    private boolean saveState() {
+        byte[] st = Native.nativeState();
+        if (st == null) return false;
+        File f = saveFile(".st0");
+        try {
+            Store.writeAtomic(f, st);
+            Log.i(TAG, "wrote " + f.getName() + " " + st.length + " bytes");
+            return true;
+        } catch (Exception ex) {
+            Log.e(TAG, "cannot write " + f, ex);
+            return false;
+        }
+    }
+
+    /** Returns the line to show. */
+    private String loadState() {
+        File f = saveFile(".st0");
+        try {
+            byte[] st = Store.readSave(f);
+            if (st == null) return "Kayıt yok";
+            if (!Native.nativeLoadState(st)) {
+                Log.w(TAG, "state " + f.getName() + " refused (" + st.length + " bytes)");
+                return "Bu kayıt bu sürümle açılmıyor";
+            }
+            Log.i(TAG, "loaded state " + f.getName());
+            return "Yüklendi";
+        } catch (Exception ex) {
+            Log.e(TAG, "cannot read " + f, ex);
+            return "Kayıt okunamadı";
+        }
     }
 
     // ---- sound ----
@@ -332,8 +480,12 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
             if (down) listKey(dir, sc);
             return true;
         }
+        if (mode == Mode.MENU) {
+            if (down && (repeat == 0 || dir != 0)) menuKey(dir, sc);
+            return true;
+        }
         if (sc == SC_MENU) {
-            if (down && repeat == 0) leaveGame(null);
+            if (down && repeat == 0) openMenu();
             return true;
         }
         if (sc == SC_WHEEL_CW || sc == SC_WHEEL_CCW) {

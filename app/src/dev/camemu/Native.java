@@ -25,6 +25,15 @@ final class Native {
     static native int nativeButtons();
     /** The core's message once the game stopped on an error, else null. */
     static native String nativeError();
+    /** The game's battery RAM, or null when it has none. Stop the game first. */
+    static native byte[] nativeSaveRam();
+    /** false when the size does not match the game's battery RAM (nothing changes). */
+    static native boolean nativeLoadSaveRam(byte[] b);
+    static native byte[] nativeState();
+    /** false for a state of another game or build (nothing changes). */
+    static native boolean nativeLoadState(byte[] b);
+    /** The last game picture, 160x144 RGB565 values. */
+    static native int[] nativeFrame();
     /** Sound level 0..10. */
     static native void nativeSetVolume(int v);
     /** The screen now, raw RGB565 landscape 640x480 (scripts/shot.py turns it upright). */

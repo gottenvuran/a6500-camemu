@@ -105,6 +105,67 @@ JNIEXPORT jboolean JNICALL Java_dev_camemu_Native_nativeShot(JNIEnv *env, jclass
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+// ---- saves ----
+JNIEXPORT jbyteArray JNICALL Java_dev_camemu_Native_nativeSaveRam(JNIEnv *env, jclass cls) {
+    jbyteArray out = NULL;
+    Emu *e = run_lock();
+    if (e && emu_save_size(e) > 0) {
+        out = (*env)->NewByteArray(env, (jsize)emu_save_size(e));
+        if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)emu_save_size(e), (const jbyte *)emu_save_data(e));
+    }
+    run_unlock();
+    return out;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_camemu_Native_nativeLoadSaveRam(JNIEnv *env, jclass cls, jbyteArray b) {
+    jboolean ok = JNI_FALSE;
+    Emu *e = run_lock();
+    jsize len = (*env)->GetArrayLength(env, b);
+    if (e && emu_save_size(e) > 0 && (size_t)len == emu_save_size(e)) {
+        (*env)->GetByteArrayRegion(env, b, 0, len, (jbyte *)emu_save_data(e));
+        ok = JNI_TRUE;
+    }
+    run_unlock();
+    return ok;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_dev_camemu_Native_nativeState(JNIEnv *env, jclass cls) {
+    jbyteArray out = NULL;
+    Emu *e = run_lock();
+    size_t n = e ? emu_state_size(e) : 0;
+    uint8_t *buf = n ? malloc(n) : NULL;
+    if (buf) {
+        emu_state_save(e, buf);
+        out = (*env)->NewByteArray(env, (jsize)n);
+        if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)n, (const jbyte *)buf);
+        free(buf);
+    }
+    run_unlock();
+    return out;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_camemu_Native_nativeLoadState(JNIEnv *env, jclass cls, jbyteArray b) {
+    jsize len = (*env)->GetArrayLength(env, b);
+    jbyte *p = (*env)->GetByteArrayElements(env, b, NULL);
+    if (!p) return JNI_FALSE;
+    Emu *e = run_lock();
+    int ok = e && emu_state_load(e, (const uint8_t *)p, (size_t)len) == 0;
+    run_unlock();
+    (*env)->ReleaseByteArrayElements(env, b, p, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jintArray JNICALL Java_dev_camemu_Native_nativeFrame(JNIEnv *env, jclass cls) {
+    static jint px[EMU_W * EMU_H];
+    Emu *e = run_lock();
+    const uint16_t *fb = e ? emu_frame(e) : NULL;
+    for (int i = 0; i < EMU_W * EMU_H; i++) px[i] = fb ? fb[i] : 0;
+    run_unlock();
+    jintArray out = (*env)->NewIntArray(env, EMU_W * EMU_H);
+    if (out) (*env)->SetIntArrayRegion(env, out, 0, EMU_W * EMU_H, px);
+    return out;
+}
+
 // ---- sound (SonyAudio.java) ----
 JNIEXPORT jint JNICALL Java_dev_camemu_SonyAudio_nativeMix(JNIEnv *env, jclass cls, jbyteArray out, jlong marker) {
     static int16_t buf[4096 * 2];

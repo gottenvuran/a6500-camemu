@@ -71,6 +71,14 @@ final class Store {
         }
     }
 
+    /** A save file's bytes, or null when there is none. Falls back to f.tmp when f itself is missing (a
+     *  replacement cut off between deleting f and renaming the synced f.tmp). */
+    static byte[] readSave(File f) throws IOException {
+        if (f.isFile()) return readAll(f);
+        File tmp = new File(f.getPath() + ".tmp");
+        return tmp.isFile() ? readAll(tmp) : null;
+    }
+
     /** Writes f.tmp, syncs it, then puts it in f's place: a cut-off write never replaces the old file. */
     static void writeAtomic(File f, byte[] data) throws IOException {
         File tmp = new File(f.getPath() + ".tmp");
@@ -82,6 +90,9 @@ final class Store {
         } finally {
             out.close();
         }
+        // On the camera's vfat partitions every file shows as owned by "system": a 0600 file is then
+        // unreadable for the very app that wrote it.
+        tmp.setReadable(true, false);
         if (!tmp.renameTo(f)) {   // FAT on the card refuses renaming onto an existing file
             if (f.exists() && !f.delete()) throw new IOException("cannot replace " + f);
             if (!tmp.renameTo(f)) throw new IOException("cannot rename " + tmp);
