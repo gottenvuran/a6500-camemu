@@ -242,6 +242,11 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
     // ---- game ----
     private void startGame(File f) {
         Native.nativeRun(false);
+        if (mode == Mode.GAME) {   // another game while one plays (test hook): close up the old one first
+            stopAudio();
+            h.removeCallbacks(errorPoll);
+            writeBattery();
+        }
         String err;
         try {
             err = Native.nativeLoad(Store.readRom(f));
