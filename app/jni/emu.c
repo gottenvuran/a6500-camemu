@@ -91,8 +91,8 @@ static void ram_write(struct gb_s *gb, const uint_fast32_t addr, const uint8_t v
 static void core_error(struct gb_s *gb, const enum gb_error_e err, const uint16_t addr) {
     Emu *e = ((Cart *)gb->direct.priv)->owner;
     if (!e || !e->trap) abort();  // only possible during gb_init, which reads nothing that can fail
-    snprintf(e->error, sizeof e->error, "Oyun durdu: %s (0x%04X)",
-             err == GB_INVALID_OPCODE ? "geçersiz komut" : "geçersiz okuma", addr);
+    snprintf(e->error, sizeof e->error, "Game stopped: %s (0x%04X)",
+             err == GB_INVALID_OPCODE ? "invalid opcode" : "invalid read", addr);
     longjmp(*e->trap, 1);
 }
 
@@ -172,16 +172,16 @@ static int fail(char *err, size_t errlen, const char *msg) {
 }
 
 int emu_load(Emu *e, const uint8_t *rom, size_t len, char *err, size_t errlen) {
-    if (len < 0x150) return fail(err, errlen, "Dosya bir oyun için çok küçük");
-    if (len > EMU_MAX_ROM) return fail(err, errlen, "Dosya çok büyük (en çok 8 MB)");
+    if (len < 0x150) return fail(err, errlen, "File is too small to be a game");
+    if (len > EMU_MAX_ROM) return fail(err, errlen, "File is too big (8 MB at most)");
     // The core indexes its tables with these two header bytes without checking them.
-    if (rom[0x148] > 8) return fail(err, errlen, "Oyun başlığı bozuk (ROM boyutu)");
-    if (rom[0x149] > 5) return fail(err, errlen, "Oyun başlığı bozuk (RAM boyutu)");
+    if (rom[0x148] > 8) return fail(err, errlen, "Bad game header (ROM size)");
+    if (rom[0x149] > 5) return fail(err, errlen, "Bad game header (RAM size)");
 
     Cart c = { 0 };
     c.rom = malloc(len);
     struct gb_s *gb = calloc(1, sizeof *gb);
-    if (!c.rom || !gb) { free(c.rom); free(gb); return fail(err, errlen, "Bellek yetmedi"); }
+    if (!c.rom || !gb) { free(c.rom); free(gb); return fail(err, errlen, "Out of memory"); }
     memcpy(c.rom, rom, len);
     c.rom_len = len;
 
@@ -189,14 +189,14 @@ int emu_load(Emu *e, const uint8_t *rom, size_t len, char *err, size_t errlen) {
     if (r != GB_INIT_NO_ERROR) {
         free(c.rom);
         free(gb);
-        return fail(err, errlen, r == GB_INIT_INVALID_CHECKSUM ? "Oyun başlığı bozuk (sağlama toplamı)"
-                                                                : "Bu kartuş türü desteklenmiyor");
+        return fail(err, errlen, r == GB_INIT_INVALID_CHECKSUM ? "Bad game header (checksum)"
+                                                                : "This cartridge type is not supported");
     }
     size_t ram_size = 0;
     if (gb_get_save_size_s(gb, &ram_size) != 0) ram_size = 0;
     if (ram_size) {
         c.ram = malloc(ram_size);
-        if (!c.ram) { free(c.rom); free(gb); return fail(err, errlen, "Bellek yetmedi"); }
+        if (!c.ram) { free(c.rom); free(gb); return fail(err, errlen, "Out of memory"); }
         memset(c.ram, 0xFF, ram_size);
         c.ram_size = ram_size;
     }

@@ -92,7 +92,7 @@ static uint8_t *patched(size_t at, uint8_t v, size_t at2, uint8_t v2) {
 static void test_bad_rom(void) {
     char err[128];
     Emu *e = emu_new();
-    const char *text = "Bu bir oyun degil, sadece yuz baytlik bir metin dosyasi. ......................................";
+    const char *text = "This is not a game, only a text file of one hundred bytes. ............................................";
     err[0] = 0;
     CHECK(emu_load(e, (const uint8_t *)text, 100, err, sizeof err) == -1);
     CHECK(err[0] != 0);

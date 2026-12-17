@@ -10,7 +10,7 @@ import android.graphics.Typeface;
 
 import java.util.List;
 
-/** Draws the upright 480x640 pages (game list, panel under the game) with Canvas, so Turkish text just works. */
+/** Draws the upright 480x640 pages (game list, panel under the game) with Canvas, so text in any script just works. */
 final class Ui {
     static final int W = 480, H = 640, GAME_H = 432;
     static final Rect SELECT = new Rect(24, 480, 228, 592);
@@ -33,7 +33,7 @@ final class Ui {
         c.drawColor(BG);
         p.setColor(ACCENT);
         c.drawRect(0, 0, W, 64, p);
-        text("Oyunlar", 24, 44, 30, TEXT, true);
+        text("Games", 24, 44, 30, TEXT, true);
         if (names.isEmpty()) {
             wrap(empty, 24, 140, 26, DIM, W - 48);
         } else {
@@ -54,7 +54,7 @@ final class Ui {
             }
         }
         if (message != null) wrap(message, 24, 564, 22, WARN, W - 48);
-        text("Fn: başlat    MENU: çık", 24, 624, 20, DIM, false);
+        text("Fn: start    MENU: quit", 24, 624, 20, DIM, false);
     }
 
     /** The menu over the dimmed game picture (frame: 160x144 RGB565 values, may be null). */
@@ -87,7 +87,7 @@ final class Ui {
             float w = measure(message, 24);
             text(message, (int) ((W - w) / 2), y0 + boxH + 44, 24, WARN, true);
         }
-        text("Fn: seç    MENU: devam", 24, 624, 20, DIM, false);
+        text("Fn: select    MENU: resume", 24, 624, 20, DIM, false);
     }
 
     /** The panel under the game. overlay: a short line in the panel (volume), may be null. */
@@ -96,7 +96,7 @@ final class Ui {
         c.drawRect(0, GAME_H, W, H, p);
         button(SELECT, "SELECT", selectDown);
         button(START, "START", startDown);
-        String top = overlay != null ? overlay : "MENU: menü";
+        String top = overlay != null ? overlay : "MENU: menu";
         text(top, (W - (int) measure(top, 20)) / 2, 464, 20, overlay != null ? WARN : DIM, overlay != null);
     }
 

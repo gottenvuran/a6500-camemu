@@ -16,7 +16,7 @@ CamEmu contains no games and downloads none. Put your own `.gb` / `.gbc` files i
 
 - `<game>.sav`: the game's own save (battery RAM). It is written when the menu opens, when you
   leave the game and when the app goes to the background.
-- `<game>.st0`: one quick-save slot (menu: Durumu kaydet / Durumu yükle). It only opens with the
+- `<game>.st0`: one quick-save slot (menu: Save state / Load state). It only opens with the
   same CamEmu build.
 
 Files are written to `<name>.tmp` first and then renamed, so a cut-off write leaves the old save in place.
@@ -32,8 +32,8 @@ Files are written to `<name>.tmp` first and then renamed, so a cut-off write lea
 | Control wheel turn | Sound level (0-10) |
 | MENU | Pause menu |
 
-The pause menu (Turkish) has: Devam (continue), Durumu kaydet (quick save), Durumu yükle (quick load),
-Ekranı çevir (turn the screen 180° for a grip-up hold), Oyun listesi (game list), Çık (quit).
+The pause menu has: Resume, Save state, Load state, Flip screen (turns the picture 180° for a
+grip-up hold), Game list, Quit.
 
 In the game list: up / down choose, Fn starts, MENU quits.
 

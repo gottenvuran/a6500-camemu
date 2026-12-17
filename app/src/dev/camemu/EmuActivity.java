@@ -33,7 +33,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
 
     enum Mode { LIST, GAME, MENU }
 
-    static final String[] MENU_ITEMS = { "Devam", "Durumu kaydet", "Durumu yükle", "Ekranı çevir", "Oyun listesi", "Çık" };
+    static final String[] MENU_ITEMS = { "Resume", "Save state", "Load state", "Flip screen", "Game list", "Quit" };
 
     private final Handler h = new Handler();
     private final Ui ui = new Ui();
@@ -218,7 +218,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         for (File f : games) names.add(Store.baseName(f));
         if (sel < top) top = sel;
         if (sel >= top + Ui.LIST_ROWS) top = sel - Ui.LIST_ROWS + 1;
-        String empty = Store.cardReady() ? "Kartın GBC klasörüne .gb / .gbc dosyası koy" : "Hafıza kartı okunamıyor";
+        String empty = Store.cardReady() ? "Put .gb / .gbc files in the GBC folder on the memory card" : "Cannot read the memory card";
         ui.list(names, sel, top, empty, message);
         Native.nativeSetUi(ui.page, true);
     }
@@ -255,7 +255,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         }
         if (err != null) {
             Log.w(TAG, "cannot open " + f + ": " + err);
-            message = "Bu dosya açılamadı: " + f.getName();
+            message = "Cannot open this file: " + f.getName();
             showList();
             return;
         }
@@ -339,7 +339,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
     private void menuPick() {
         switch (menuSel) {
             case 0: resumeGame(); return;
-            case 1: menuMsg = saveState() ? "Kaydedildi" : "Kaydedilemedi"; break;
+            case 1: menuMsg = saveState() ? "Saved" : "Could not save"; break;
             case 2: menuMsg = loadState(); break;
             case 3:
                 flip = !flip;
@@ -382,7 +382,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         File f = saveFile(".sav");
         if (saveBlocked) {
             Log.w(TAG, "not writing " + f.getName() + ": the existing one could not be read");
-            menuMsg = "Oyun kaydı okunamadı, üzerine yazılmadı";
+            menuMsg = "Game save unreadable, left as is";
             return;
         }
         try {
@@ -390,7 +390,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
             Log.i(TAG, "wrote " + f.getName() + " " + ram.length + " bytes");
         } catch (Exception ex) {
             Log.e(TAG, "cannot write " + f, ex);
-            menuMsg = "Oyun kaydı yazılamadı";
+            menuMsg = "Could not write the game save";
         }
     }
 
@@ -413,16 +413,16 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         File f = saveFile(".st0");
         try {
             byte[] st = Store.readSave(f);
-            if (st == null) return "Kayıt yok";
+            if (st == null) return "No saved state";
             if (!Native.nativeLoadState(st)) {
                 Log.w(TAG, "state " + f.getName() + " refused (" + st.length + " bytes)");
-                return "Bu kayıt bu sürümle açılmıyor";
+                return "State is from another version";
             }
             Log.i(TAG, "loaded state " + f.getName());
-            return "Yüklendi";
+            return "Loaded";
         } catch (Exception ex) {
             Log.e(TAG, "cannot read " + f, ex);
-            return "Kayıt okunamadı";
+            return "Could not read the state";
         }
     }
 
@@ -445,7 +445,7 @@ public class EmuActivity extends Activity implements SurfaceHolder.Callback {
         Native.nativeSetVolume(volume);
         prefs.edit().putInt("volume", volume).apply();
         Log.i(TAG, "volume " + volume);
-        panelNote = "Ses: " + volume + " / 10";
+        panelNote = "Volume: " + volume + " / 10";
         drawPanel();
         h.removeCallbacks(clearNote);
         h.postDelayed(clearNote, 1000);
